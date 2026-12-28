@@ -83,6 +83,7 @@ var instanceVariations = map[GenerationHintClass]InstanceVariationStrategy{
 	GenerationHintSlowGauge:     gaugeVariation(),
 	GenerationHintSparseCounter: counterVariation(),
 	GenerationHintSteadyCounter: counterVariation(),
+	GenerationHintLinear:        linearVariation{},
 }
 
 // ApplyInstanceVariation applies deterministic per-instance variation to a number data point.
@@ -158,6 +159,20 @@ func defaultInstanceVariationFor(metric pmetric.Metric) InstanceVariationStrateg
 		return counterVariation()
 	default:
 		return noInstanceVariation{}
+	}
+}
+
+// linearVariation emits slope * seconds since the start time, where the slope is the value the data
+// point holds. It is exact: no noise, no per-instance variation and no rounding.
+type linearVariation struct{}
+
+func (linearVariation) ApplyNumber(v pmetric.NumberDataPoint, _ int, _ uint64, _ pmetric.Metric, _ NumberPrecision, opts InstanceVariationOptions) {
+	elapsed := opts.Timestamp.Sub(opts.StartTime).Seconds()
+	switch v.ValueType() {
+	case pmetric.NumberDataPointValueTypeDouble:
+		v.SetDoubleValue(v.DoubleValue() * elapsed)
+	case pmetric.NumberDataPointValueTypeInt:
+		v.SetIntValue(int64(float64(v.IntValue()) * elapsed))
 	}
 }
 

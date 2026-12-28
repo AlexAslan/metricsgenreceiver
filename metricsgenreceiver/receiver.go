@@ -3,6 +3,7 @@ package metricsgenreceiver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"math/rand"
 	"sync"
@@ -87,11 +88,18 @@ type Scenario struct {
 	// path avoids per-data-point hint/precision map lookups and strategy dispatch. Entries for
 	// non-number data points carry a zero-value plan and are unused.
 	seriesPlans []distribution.NumberSeriesPlan
+	// instanceVars resolves the "${name}" attribute references of the template per instance. It is nil
+	// when the template has none.
+	instanceVars *instanceVarPlan
 }
 
 type scenarioInstance struct {
 	id       int
 	resource pcommon.Resource
+	// vars holds the values of the template's instance variables, indexed like instanceVarPlan.names.
+	vars instanceVarValues
+	// jitter is set when timestamp_jitter is per_series.
+	jitter *seriesJitter
 }
 
 type MetricsProgress struct {
@@ -191,11 +199,21 @@ func newMetricsGenReceiver(cfg *Config, set receiver.Settings) (*MetricsGenRecei
 		if err != nil {
 			return nil, err
 		}
+		instanceVars, err := planInstanceVars(&metrics)
+		if err != nil {
+			return nil, fmt.Errorf("scenario %s: %w", scn.Path, err)
+		}
 		instances := make([]scenarioInstance, len(resources))
 		for i, resource := range resources {
+			vars, err := instanceVars.bind(resource)
+			if err != nil {
+				return nil, fmt.Errorf("scenario %s, instance %d: %w", scn.Path, i, err)
+			}
 			instances[i] = scenarioInstance{
 				id:       i + int(cfg.InstanceOffset),
 				resource: resource,
+				vars:     vars,
+				jitter:   newSeriesJitter(cfg),
 			}
 		}
 		precision := distribution.InferPrecision(&metrics)
@@ -217,6 +235,7 @@ func newMetricsGenReceiver(cfg *Config, set receiver.Settings) (*MetricsGenRecei
 			churnRate:                 newChurnRate(scn.Churn, scn.Scale, cfg.Interval),
 			seriesIdentityHashes:      seriesIdentityHashes,
 			seriesPlans:               seriesPlans,
+			instanceVars:              instanceVars,
 		})
 	}
 
@@ -358,13 +377,19 @@ func (r *MetricsGenReceiver) applyChurn(simulatedTime time.Time) {
 		for i := 0; i < churn; i++ {
 			id := scn.nextReplacementInstanceID
 			scn.nextReplacementInstanceID++
-			resource, err := metricstmpl.RenderResource(scn.config.Path, id, startTime, scn.config.TemplateVars, r.baseRand, r.cfg.InstanceOffset)
+			resource, err := metricstmpl.RenderResource(scn.config.Path, id, scn.config.Scale, startTime, scn.config.TemplateVars, r.baseRand, r.cfg.InstanceOffset)
+			var vars instanceVarValues
+			if err == nil {
+				vars, err = scn.instanceVars.bind(resource)
+			}
 			if err != nil {
 				r.settings.Logger.Error("failed to apply churn", zap.Error(err))
 			} else {
 				scn.instances[id%len(scn.instances)] = scenarioInstance{
 					id:       id + int(r.cfg.InstanceOffset),
 					resource: resource,
+					vars:     vars,
+					jitter:   newSeriesJitter(r.cfg),
 				}
 			}
 		}
@@ -438,7 +463,11 @@ func (r *MetricsGenReceiver) produceMetricsForInstance(ctx context.Context, rng 
 
 	instanceTime := addJitter(currentTime, r.cfg.IntervalJitterStdDev, r.cfg.Interval, rng)
 
+	step := int64(currentTime.Sub(r.cfg.StartTime) / r.cfg.Interval)
 	dp.ForEachDataPoint(&metrics, func(idx int, res pcommon.Resource, is pcommon.InstrumentationScope, m pmetric.Metric, dataPoint dp.DataPoint) {
+		if scn.instanceVars != nil {
+			scn.instanceVars.apply(idx, dataPoint, instance.vars)
+		}
 		distribution.EmitForInstance(dataPoint, m, distribution.InstanceEmitOptions{
 			InstanceID:   instance.id,
 			IdentityHash: scn.seriesIdentityHashes[idx],
@@ -455,8 +484,16 @@ func (r *MetricsGenReceiver) produceMetricsForInstance(ctx context.Context, rng 
 			Dist:        r.cfg.Distribution,
 			ExpHistoGen: r.expHistoGen,
 		})
-		dataPoint.SetTimestamp(pcommon.NewTimestampFromTime(instanceTime))
+		ts := instanceTime
+		if instance.jitter != nil {
+			jit := instance.jitter.seed(idx, r.cfg.Seed, m.Name(), res.Attributes(), dataPoint.Attributes())
+			ts = currentTime.Add(perSeriesOffset(jit, step, r.cfg.Interval))
+		}
+		dataPoint.SetTimestamp(pcommon.NewTimestampFromTime(ts))
 	})
+	if instance.jitter != nil {
+		instance.jitter.finish()
+	}
 	dataPoints := metrics.DataPointCount()
 	err := r.nextMetrics.ConsumeMetrics(ctx, metrics)
 	r.obsreport.EndMetricsOp(ctx, metadata.Type.String(), dataPoints, err)
@@ -491,4 +528,11 @@ func (r *MetricsGenReceiver) Shutdown(_ context.Context) error {
 // This is NOT thread-safe, so it should only be used in a single goroutine.
 func (r *MetricsGenReceiver) getNewRand() *rand.Rand {
 	return rand.New(rand.NewSource(r.baseRand.Int63()))
+}
+
+func newSeriesJitter(cfg *Config) *seriesJitter {
+	if cfg.TimestampJitter != timestampJitterPerSeries {
+		return nil
+	}
+	return &seriesJitter{}
 }

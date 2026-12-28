@@ -16,6 +16,7 @@ type Config struct {
 	EndNowMinus                       time.Duration                `mapstructure:"end_now_minus"`
 	Interval                          time.Duration                `mapstructure:"interval"`
 	IntervalJitterStdDev              time.Duration                `mapstructure:"interval_jitter_std_dev"`
+	TimestampJitter                   string                       `mapstructure:"timestamp_jitter"`
 	RealTime                          bool                         `mapstructure:"real_time"`
 	RunIndefinitely                   bool                         `mapstructure:"run_indefinitely"`
 	ExitAfterEnd                      bool                         `mapstructure:"exit_after_end"`
@@ -117,6 +118,16 @@ func createDefaultConfig() component.Config {
 func (cfg *Config) Validate() error {
 	if cfg.Interval.Seconds() < 1 {
 		return fmt.Errorf("the interval has to be set to at least 1 second (1s)")
+	}
+
+	switch cfg.TimestampJitter {
+	case "", timestampJitterPerSeries:
+	default:
+		return fmt.Errorf("timestamp_jitter must be empty or %q, got %q", timestampJitterPerSeries, cfg.TimestampJitter)
+	}
+
+	if cfg.TimestampJitter != "" && cfg.IntervalJitterStdDev > 0 {
+		return fmt.Errorf("timestamp_jitter and interval_jitter_std_dev are mutually exclusive")
 	}
 
 	if cfg.StartTime.After(cfg.EndTime) {

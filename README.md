@@ -79,6 +79,13 @@ receivers:
   It is capped by the interval, so that the next interval will never start at or before the previous one.
   This simulates real-world scenarios where the collection interval is sometimes a bit late due to delays running the scheduled metric collection.
   When set to a non-zero value, this can impact the effectiveness of the compression that a metric datastore may apply.
+* `timestamp_jitter` (default empty): `per_series` gives every series its own stable phase inside the interval, plus a per-sample wobble of under 1s, instead of one timestamp for the whole batch.
+  The phase and the wobble are derived from a SHA-256 of `seed` and the sorted labels of the series, so a run is reproducible, and the timestamps of one series stay strictly increasing.
+  This mimics scrapers that do not sample every series at the same instant. Mutually exclusive with `interval_jitter_std_dev`.
+  It applies to every scenario of the receiver, built-in or custom. Only timestamps move: values are still computed from the nominal interval time.
+  The phase depends on the metric name, the resource attributes and the data point attributes, so series with identical labels share a phase.
+  It costs 8 bytes per series and instance, and one SHA-256 per series on the first interval; later intervals only do cheap arithmetic.
+  A churned instance gets a new phase together with its new labels.
 * `real_time` (default `false`): when set to true, the receiver will pace metric emission
   to the configured `interval` instead of generating as fast as possible.
 * `run_indefinitely` (default `false`): when set to true, the receiver will generate metrics
@@ -134,12 +141,15 @@ receivers:
       Expects a `<path>.json` or `<path>.yaml` and a `<path>-resource-attributes.json` or `<path>-resource-attributes.yaml` file.
       The `<path>.json`/`<path>.yaml` file contains a single batch of resource metrics in JSON or YAML format, as produced by the `fileexporter`.
       The `<path>-resource-attributes.json`/`<path>-resource-attributes.yaml` file contains the resource attributes template.
-      Optional generation hints can be declared inline on a number metric (`Gauge` or `Sum`) by adding a `metricsgen.hint.class` entry to its `metadata` block. Supported classes are `stable_binary`, `current_count`, `slow_gauge`, `steady_counter`, `sparse_counter`, `clock`, and `constant`.
+      Optional generation hints can be declared inline on a number metric (`Gauge` or `Sum`) by adding a `metricsgen.hint.class` entry to its `metadata` block. Supported classes are `stable_binary`, `current_count`, `slow_gauge`, `steady_counter`, `sparse_counter`, `clock`, `constant`, and `linear`.
+      A `linear` metric emits `template value × seconds since start_time` for every instance, without noise or rounding, which is a counter with an exact, constant slope.
       Hints control how values evolve on the shared template and how each instance's copy varies around it deterministically. The receiver strips the hint metadata at startup so it does not leak into emitted data. Hints are enforced per metric name within a scenario: if the same metric name appears multiple times, every occurrence must declare the same hint class or none of them may declare a hint.
       The resource attributes template is used to simulate the individual instances.
       These resource attributes are injected into all resource metrics for which a matching resource attribute key exists.
       Supported placeholders:
         * `{{.InstanceID}}` (an integer equal to the number of the simulated instance, starting with `0`)
+        * `{{.Scale}}` (the `scale` of the scenario)
+        * `{{.Vars.<name>}}` (a value of `template_vars`)
         * `{{.RandomIPv4}}`
         * `{{.RandomIPv6}}`
         * `{{.RandomMAC}}`
@@ -150,6 +160,12 @@ receivers:
         * `{{.ModFrom <n> <list>}}` (an element from the list at index `n % len(list)`)
         * `{{.RandomIntn <n>}}` (a random integer in the range `[0, n)`)
         * `{{.Mod <x> <y>}}` (the result of `x % y`)
+      Instance variables:
+      A string attribute value of a data point in the metrics template that is exactly `${name}` is filled in per instance, from the resource attribute `metricsgen.var.<name>` rendered by the resource attributes template for that instance.
+      This gives instances data point attributes that differ in their value (for example pod names) without rendering the metrics template once per instance.
+      The `metricsgen.var.*` attributes are consumed when the instance is created and are never emitted, and every referenced variable has to be defined by the resource attributes template.
+      A data point attribute `metricsgen.value` with the value `${name}` sets the value of the data point instead of a label. The resource attribute `metricsgen.var.<name>` has to be a number then.
+      On a `linear` metric it sets the slope. The attribute is removed from the data point and never emitted.
   * `churn`: allows to simulate instances spinning down and other instances taking their place, which will create new time series.
     This is a breaking change for existing configs that used the previous integer `churn` value.
     Replacement is deterministic and round-robin, so time series are replaced gradually instead of all at once.

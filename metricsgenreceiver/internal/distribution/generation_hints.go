@@ -29,6 +29,11 @@ const (
 	// GenerationHintStableBinary keeps a metric strictly at 0 or 1 and never flips after the seed is normalized.
 	// Examples: node_network_up, node_filesystem_readonly.
 	GenerationHintStableBinary GenerationHintClass = "stable_binary"
+	// GenerationHintLinear models a counter that grows exactly linearly from zero at the start of the
+	// run. The value of the data point in the template is the slope in units per second; the emitted
+	// value is slope * seconds since the start time, with no noise and no per-instance variation.
+	// Examples: a counter generated as slope * t by another dataset generator.
+	GenerationHintLinear GenerationHintClass = "linear"
 	// GenerationHintSteadyCounter models a counter-like series that increases at a fairly stable rate most intervals.
 	// Examples: system.cpu.time, node_network_receive_bytes_total.
 	GenerationHintSteadyCounter GenerationHintClass = "steady_counter"
@@ -61,6 +66,8 @@ var strategies = map[GenerationHintClass]GenerationHintStrategy{
 	GenerationHintSparseCounter: sparseCounterStrategy{},
 	GenerationHintStableBinary:  stableBinaryStrategy{},
 	GenerationHintSteadyCounter: steadyCounterStrategy{},
+	// The slope stays as it is on the shared template; linearVariation scales it at emission.
+	GenerationHintLinear: constantStrategy{},
 }
 
 func (h MetricGenerationHint) Validate(metricName string) error {
@@ -87,7 +94,8 @@ func (h MetricGenerationHint) AdvanceNumberDataPoint(v pmetric.NumberDataPoint, 
 
 	switch v.ValueType() {
 	case pmetric.NumberDataPointValueTypeDouble:
-		if p, ok := opts.Precision[metric.Name()]; ok {
+		// A value that did not change is kept bit for bit: rounding it again can only perturb it.
+		if p, ok := opts.Precision[metric.Name()]; ok && next != current {
 			next = roundToPrecision(next, p)
 		}
 		v.SetDoubleValue(next)

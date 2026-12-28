@@ -539,3 +539,43 @@ func TestExpoHistoVariationPreservesMonotonicity(t *testing.T) {
 		}
 	}
 }
+
+func TestLinearVariationEmitsSlopeTimesElapsedSeconds(t *testing.T) {
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		elapsed time.Duration
+		want    float64
+	}{
+		{0, 0},
+		{15 * time.Second, 0.37 * 15},
+		{30 * time.Minute, 0.37 * 1800},
+	} {
+		m := pmetric.NewMetrics()
+		metric := m.ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
+		metric.SetName("c")
+		sum := metric.SetEmptySum()
+		sum.SetIsMonotonic(true)
+		sum.SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+		d := sum.DataPoints().AppendEmpty()
+		d.SetDoubleValue(0.37)
+		hints := map[string]MetricGenerationHint{"c": {Class: GenerationHintLinear}}
+		ApplyInstanceVariation(d, 3, 42, metric, hints, map[string]int{"c": 2}, InstanceVariationOptions{Timestamp: start.Add(tc.elapsed), StartTime: start})
+		if d.DoubleValue() != tc.want {
+			t.Fatalf("elapsed %v: got %v, want %v", tc.elapsed, d.DoubleValue(), tc.want)
+		}
+	}
+}
+
+func TestAdvanceKeepsUnchangedValuesBitForBit(t *testing.T) {
+	const v = 0.15 * 12345678901.0 // many significant digits: rounding it to the inferred precision would perturb it
+	m := pmetric.NewMetrics()
+	metric := m.ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
+	metric.SetName("g")
+	d := metric.SetEmptyGauge().DataPoints().AppendEmpty()
+	d.SetDoubleValue(v)
+	hint := MetricGenerationHint{Class: GenerationHintConstant}
+	hint.AdvanceNumberDataPoint(d, nil, metric, DistributionCfg{}, AdvanceOptions{Precision: map[string]int{"g": 3}})
+	if d.DoubleValue() != v {
+		t.Fatalf("constant value changed: %v != %v", d.DoubleValue(), v)
+	}
+}

@@ -24,15 +24,17 @@ var fsys embed.FS
 
 func RenderMetricsTemplate(path string, templateModel any) (pmetric.Metrics, error) {
 	funcMap := template.FuncMap{
-		"loop": func(from, to int) <-chan int {
-			ch := make(chan int)
-			go func() {
-				for i := from; i <= to; i++ {
-					ch <- i
-				}
-				close(ch)
-			}()
-			return ch
+		// loop returns from..to inclusive. A slice, not a channel fed by a goroutine: the goroutine
+		// handoff per element dominated the rendering of large per-instance templates.
+		"loop": func(from, to int) []int {
+			if to < from {
+				return nil
+			}
+			s := make([]int, 0, to-from+1)
+			for i := from; i <= to; i++ {
+				s = append(s, i)
+			}
+			return s
 		},
 	}
 
@@ -76,7 +78,7 @@ func GetResources(path string, startTime time.Time, scale int, vars map[string]a
 	startTimeString := startTime.Format(time.RFC3339)
 	resources := make([]pcommon.Resource, scale)
 	for i := 0; i < scale; i++ {
-		resource, err := RenderResource(path, i, startTimeString, vars, r, instanceOffset)
+		resource, err := RenderResource(path, i, scale, startTimeString, vars, r, instanceOffset)
 		if err != nil {
 			return nil, err
 		}
@@ -85,9 +87,10 @@ func GetResources(path string, startTime time.Time, scale int, vars map[string]a
 	return resources, nil
 }
 
-func RenderResource(path string, id int, startTimeString string, vars map[string]any, r *rand.Rand, instanceOffset uint) (pcommon.Resource, error) {
+func RenderResource(path string, id, scale int, startTimeString string, vars map[string]any, r *rand.Rand, instanceOffset uint) (pcommon.Resource, error) {
 	metricsTemplate, err := RenderMetricsTemplate(path+"-resource-attributes", &resourceTemplateModel{
 		instanceID:        id,
+		Scale:             scale,
 		InstanceStartTime: startTimeString,
 		Vars:              vars,
 		rand:              r,
@@ -101,7 +104,9 @@ func RenderResource(path string, id int, startTimeString string, vars map[string
 
 type resourceTemplateModel struct {
 	instanceID int
-	Vars       map[string]any
+	// Scale is the scale of the scenario the instance belongs to.
+	Scale int
+	Vars  map[string]any
 
 	InstanceStartTime string
 	rand              *rand.Rand
