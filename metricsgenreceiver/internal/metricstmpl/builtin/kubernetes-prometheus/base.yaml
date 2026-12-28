@@ -1,0 +1,167 @@
+{{- /*
+Cluster-wide part of a Kubernetes cluster scraped by Prometheus: the kubelet and node-exporter series of
+every node, the kube-state-metrics node series and the cluster and namespace recording rules (1,072
+series with the default shape).
+
+The pod series live in builtin/kubernetes-prometheus/pods, which is scaled with `scale`. Run this one
+with `scale: 1`; the pair has the same series counts as the reference size profiles.
+
+The shape variables must be identical in both scenarios.
+
+Template variables:
+  nodes                number of nodes (10)
+  cpus_per_node        CPUs per node (4)
+  namespaces           number of namespaces (20)
+  pods_per_ns          pods per namespace in a pod shard (10); must be a multiple of nodes
+  containers_per_pod   containers per pod (2)
+  pod_scale            the `scale` of the pods scenario; sizes the namespace rollups, which sum the pods of the cluster (1)
+  seed                 seed of the names and values (1729)
+
+Values follow the laws of the reference generator exactly (see README.md): every series is a constant
+or, for counters, the "linear" class with the slope as template value, so the emitted samples are the
+reference samples.
+*/ -}}
+{{- $S := or .seed 1729 -}}
+{{- $N := or .nodes 10 -}}
+{{- $NS := or .namespaces 20 -}}
+{{- $P := or .pods_per_ns 10 -}}
+{{- $cpc := or .containers_per_pod 2 -}}
+{{- $cpus := or .cpus_per_node 4 -}}
+{{- $mult := or .pod_scale 1 -}}
+{{- $modes := list "user" "system" "iowait" "irq" "softirq" "steal" "nice" -}}
+{{- $verbs := list "GET" "PUT" "POST" "PATCH" "DELETE" -}}
+{{- $les := list "0.005" "0.01" "0.025" "0.05" "0.1" "0.25" "0.5" "1" "2.5" "5" "10" "+Inf" -}}
+resourceMetrics:
+  - resource:
+      attributes:
+        - { key: cluster, value: { stringValue: "bench" } }
+        - { key: job, value: { stringValue: "kube-state-metrics" } }
+    scopeMetrics:
+      - metrics:
+          - name: kube_node_status_allocatable
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $nn := loop 0 (sub $N 1) }}
+                { attributes: [ { key: node, value: { stringValue: "node-{{$nn}}" } }, { key: resource, value: { stringValue: "cpu" } }, { key: unit, value: { stringValue: "core" } } ], timeUnixNano: "1000000", asDouble: {{$cpus}} },
+                { attributes: [ { key: node, value: { stringValue: "node-{{$nn}}" } }, { key: resource, value: { stringValue: "memory" } }, { key: unit, value: { stringValue: "byte" } } ], timeUnixNano: "1000000", asDouble: {{k8sNodeMemAllocatable}} },
+{{- end }}
+              ]
+          - name: kube_node_status_capacity
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $nn := loop 0 (sub $N 1) }}
+                { attributes: [ { key: node, value: { stringValue: "node-{{$nn}}" } }, { key: resource, value: { stringValue: "cpu" } }, { key: unit, value: { stringValue: "core" } } ], timeUnixNano: "1000000", asDouble: {{$cpus}} },
+                { attributes: [ { key: node, value: { stringValue: "node-{{$nn}}" } }, { key: resource, value: { stringValue: "memory" } }, { key: unit, value: { stringValue: "byte" } } ], timeUnixNano: "1000000", asDouble: {{k8sNodeMemTotal}} },
+{{- end }}
+              ]
+{{- range $n := loop 0 (sub $N 1) }}{{ $node := printf "node-%d" $n }}
+  - resource:
+      attributes:
+        - { key: cluster, value: { stringValue: "bench" } }
+        - { key: job, value: { stringValue: "node-exporter" } }
+        - { key: instance, value: { stringValue: "{{$node}}:9100" } }
+    scopeMetrics:
+      - metrics:
+          - name: node_cpu_seconds_total
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: linear } } ]
+            sum:
+              aggregationTemporality: 2
+              isMonotonic: true
+              dataPoints: [
+{{- range $cpu := loop 0 (sub $cpus 1) }}
+{{- range $m := $modes }}
+                { attributes: [ { key: cpu, value: { stringValue: "{{$cpu}}" } }, { key: mode, value: { stringValue: "{{$m}}" } } ], startTimeUnixNano: "1000000", timeUnixNano: "1000000", asDouble: {{k8sNodeSlope $S $node $cpu $m}} },
+{{- end }}
+                { attributes: [ { key: cpu, value: { stringValue: "{{$cpu}}" } }, { key: mode, value: { stringValue: "idle" } } ], startTimeUnixNano: "1000000", timeUnixNano: "1000000", asDouble: {{k8sNodeIdle $S $node $cpu}} },
+{{- end }}
+              ]
+          - name: node_memory_MemTotal_bytes
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+                { attributes: [  ], timeUnixNano: "1000000", asDouble: {{k8sNodeMemTotal}} },
+              ]
+          - name: node_memory_MemAvailable_bytes
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+                { attributes: [  ], timeUnixNano: "1000000", asDouble: {{k8sNodeMemAvailable $S $node}} },
+              ]
+          - name: node_load1
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+                { attributes: [  ], timeUnixNano: "1000000", asDouble: {{k8sNodeLoad $S $node}} },
+              ]
+{{- end }}
+{{- range $n := loop 0 (sub $N 1) }}{{ $node := printf "node-%d" $n }}
+  - resource:
+      attributes:
+        - { key: cluster, value: { stringValue: "bench" } }
+        - { key: job, value: { stringValue: "kubelet" } }
+        - { key: instance, value: { stringValue: "{{$node}}:10250" } }
+    scopeMetrics:
+      - metrics:
+          - name: rest_client_request_duration_seconds_bucket
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: linear } } ]
+            sum:
+              aggregationTemporality: 2
+              isMonotonic: true
+              dataPoints: [
+{{- range $v := $verbs }}{{ range $i, $le := $les }}
+                { attributes: [ { key: verb, value: { stringValue: "{{$v}}" } }, { key: le, value: { stringValue: "{{$le}}" } } ], startTimeUnixNano: "1000000", timeUnixNano: "1000000", asDouble: {{k8sRestSlope $S $node $v $i}} },
+{{- end }}{{ end }}
+              ]
+{{- end }}
+{{- $rollups := k8sRollups $S $NS (mul $P $mult) (maxInt 1 (div (mul $P $mult) 5)) $cpc }}
+  - resource:
+      attributes:
+        - { key: cluster, value: { stringValue: "bench" } }
+    scopeMetrics:
+      - metrics:
+          - name: cluster:node_cpu:ratio_rate5m
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+                { attributes: [  ], timeUnixNano: "1000000", asDouble: {{k8sCPURatio $S $N $cpus}} },
+              ]
+          - name: namespace_cpu:kube_pod_container_resource_requests:sum
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $ns := loop 0 (sub $NS 1) }}
+                { attributes: [ { key: namespace, value: { stringValue: "ns-{{$ns}}" } } ], timeUnixNano: "1000000", asDouble: {{(index $rollups $ns).cpureq}} },
+{{- end }}
+              ]
+          - name: namespace_cpu:kube_pod_container_resource_limits:sum
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $ns := loop 0 (sub $NS 1) }}
+                { attributes: [ { key: namespace, value: { stringValue: "ns-{{$ns}}" } } ], timeUnixNano: "1000000", asDouble: {{(index $rollups $ns).cpulim}} },
+{{- end }}
+              ]
+          - name: namespace_memory:kube_pod_container_resource_requests:sum
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $ns := loop 0 (sub $NS 1) }}
+                { attributes: [ { key: namespace, value: { stringValue: "ns-{{$ns}}" } } ], timeUnixNano: "1000000", asDouble: {{(index $rollups $ns).memreq}} },
+{{- end }}
+              ]
+          - name: namespace_memory:kube_pod_container_resource_limits:sum
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $ns := loop 0 (sub $NS 1) }}
+                { attributes: [ { key: namespace, value: { stringValue: "ns-{{$ns}}" } } ], timeUnixNano: "1000000", asDouble: {{(index $rollups $ns).memlim}} },
+{{- end }}
+              ]
+          - name: :node_memory_MemAvailable_bytes:sum
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+                { attributes: [  ], timeUnixNano: "1000000", asDouble: {{k8sNodeMemAvailableSum $S $N}} },
+              ]

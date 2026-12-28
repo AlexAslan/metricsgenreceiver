@@ -2,6 +2,12 @@ package metricsgenreceiver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -125,6 +131,20 @@ func TestReceiver(t *testing.T) {
 			path:            "builtin/node_exporter",
 			dataPoints:      535,
 			resourceMetrics: 7,
+		},
+		{
+			name:       "kubernetes-prometheus-base",
+			path:       "builtin/kubernetes-prometheus/base",
+			dataPoints: 1072,
+			// kubelet and node-exporter per node, plus kube-state-metrics and the recording rules.
+			resourceMetrics: 22,
+		},
+		{
+			name:       "kubernetes-prometheus-pods",
+			path:       "builtin/kubernetes-prometheus/pods",
+			dataPoints: 6440,
+			// cadvisor per node, plus kube-state-metrics and the recording rules.
+			resourceMetrics: 12,
 		},
 	}
 	for _, test := range tests {
@@ -947,4 +967,191 @@ func metricDoubleValue(t *testing.T, metrics pmetric.Metrics, metricName string)
 	})
 	require.True(t, found, "metric %q not found", metricName)
 	return value
+}
+
+// referencePod is a pod of the reference timeseries dataset at scale 2 (20 namespaces x 20 pods),
+// as computed by an independent port of the upstream generator.
+type referencePod struct {
+	ns         int
+	p          int
+	pod        string
+	replicaSet string
+	deployment string
+	node       string
+}
+
+func loadReferenceScale2(t *testing.T) []referencePod {
+	t.Helper()
+	raw, err := os.ReadFile("internal/metricstmpl/builtin/kubernetes-prometheus/testdata/names_scale2.json")
+	require.NoError(t, err)
+	var rows [][]any
+	require.NoError(t, json.Unmarshal(raw, &rows))
+	pods := make([]referencePod, len(rows))
+	for i, r := range rows {
+		pods[i] = referencePod{int(r[0].(float64)), int(r[1].(float64)), r[2].(string), r[3].(string), r[4].(string), r[5].(string)}
+	}
+	return pods
+}
+
+// seriesIdentity is the metric name, the resource attributes and the data point attributes, sorted.
+func seriesIdentity(res pcommon.Resource, name string, attrs pcommon.Map) string {
+	flatten := func(m pcommon.Map) string {
+		var kv []string
+		m.Range(func(k string, v pcommon.Value) bool {
+			kv = append(kv, k+"="+v.AsString())
+			return true
+		})
+		sort.Strings(kv)
+		return strings.Join(kv, ",")
+	}
+	return fmt.Sprintf("%s|%s|%s", name, flatten(res.Attributes()), flatten(attrs))
+}
+
+// With the base and the pods scenario at scale 2 the receiver must emit the series of the reference
+// dataset at scale 2: 1,072 + 2*6,440 unique series, whose pod, replicaset, deployment and node labels
+// are exactly the ones of the reference dataset.
+func TestKubernetesPrometheusMatchesReferenceLabels(t *testing.T) {
+	const scale = 2
+	sink := new(consumertest.MetricsSink)
+	cfg := testdataConfigYamlAsMap()
+	cfg.Scenarios = []ScenarioCfg{
+		// The pods scenario takes the cluster size from its own scale, the base needs it for rollup values.
+		{Path: "builtin/kubernetes-prometheus/base", Scale: 1, TemplateVars: map[string]any{"pod_scale": scale}},
+		{Path: "builtin/kubernetes-prometheus/pods", Scale: scale},
+	}
+	rcv, err := NewFactory().CreateMetrics(context.Background(), receivertest.NewNopSettings(typ), cfg, sink)
+	require.NoError(t, err)
+	require.NoError(t, rcv.Start(context.Background(), nil))
+	const series = 1072 + scale*6440
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		require.Equal(c, 2*series, sink.DataPointCount())
+	}, 10*time.Second, 5*time.Millisecond)
+	require.NoError(t, rcv.Shutdown(context.Background()))
+
+	// The first interval: the base instance, then the two shards.
+	batches := sink.AllMetrics()[:3]
+
+	identities := map[string]struct{}{}
+	var (
+		podInfo   = map[[4]string]struct{}{} // namespace, pod, node, created_by_name
+		workloads = map[[3]string]struct{}{} // namespace, pod, workload
+		cadvisor  = map[[3]string]struct{}{} // namespace, pod, instance
+		owners    = map[[3]string]struct{}{} // namespace, replicaset, owner_name
+	)
+	for _, b := range batches {
+		dp.ForEachDataPoint(&b, func(_ int, res pcommon.Resource, _ pcommon.InstrumentationScope, m pmetric.Metric, d dp.DataPoint) {
+			attrs := d.Attributes()
+			identities[seriesIdentity(res, m.Name(), attrs)] = struct{}{}
+			get := func(k string) string {
+				v, _ := attrs.Get(k)
+				return v.AsString()
+			}
+			switch m.Name() {
+			case "kube_pod_info":
+				podInfo[[4]string{get("namespace"), get("pod"), get("node"), get("created_by_name")}] = struct{}{}
+			case "namespace_workload_pod:kube_pod_owner:relabel":
+				workloads[[3]string{get("namespace"), get("pod"), get("workload")}] = struct{}{}
+			case "container_cpu_usage_seconds_total":
+				inst, _ := res.Attributes().Get("instance")
+				cadvisor[[3]string{get("namespace"), get("pod"), inst.Str()}] = struct{}{}
+			case "kube_replicaset_owner":
+				owners[[3]string{get("namespace"), get("replicaset"), get("owner_name")}] = struct{}{}
+			}
+		})
+	}
+	assert.Len(t, identities, series, "every series of the cluster must be unique")
+
+	wantInfo, wantWorkloads, wantCadvisor, wantOwners := map[[4]string]struct{}{}, map[[3]string]struct{}{}, map[[3]string]struct{}{}, map[[3]string]struct{}{}
+	for _, p := range loadReferenceScale2(t) {
+		ns := fmt.Sprintf("ns-%d", p.ns)
+		wantInfo[[4]string{ns, p.pod, p.node, p.replicaSet}] = struct{}{}
+		wantWorkloads[[3]string{ns, p.pod, p.deployment}] = struct{}{}
+		wantCadvisor[[3]string{ns, p.pod, p.node + ":10250"}] = struct{}{}
+		wantOwners[[3]string{ns, p.replicaSet, p.deployment}] = struct{}{}
+	}
+	assert.Equal(t, wantInfo, podInfo, "kube_pod_info labels")
+	assert.Equal(t, wantWorkloads, workloads, "workload of every pod")
+	assert.Equal(t, wantCadvisor, cadvisor, "cAdvisor pods and the node they run on")
+	assert.Equal(t, wantOwners, owners, "replicasets and their deployments")
+}
+
+// TestKubernetesPrometheusMatchesReferenceSamples compares every sample (timestamp and exact float bits) of
+// the base and pods scenarios against the reference time series generator, at scale 2 for 8 intervals.
+// The golden digests in testdata/samples_scale2.json were produced by running that generator
+// (see the scenario README).
+func TestKubernetesPrometheusMatchesReferenceSamples(t *testing.T) {
+	const scale, steps = 2, 8
+	start := time.Unix(1704067200, 0).UTC()
+	cfg := testdataConfigYamlAsMap()
+	cfg.StartTime, cfg.EndTime = start, start.Add(steps*15*time.Second)
+	cfg.Interval, cfg.Seed, cfg.TimestampJitter = 15*time.Second, 1729, timestampJitterPerSeries
+	cfg.RealTime, cfg.IntervalJitterStdDev = false, 0
+	cfg.Scenarios = []ScenarioCfg{
+		{Path: "builtin/kubernetes-prometheus/base", Scale: 1, TemplateVars: map[string]any{"pod_scale": scale}},
+		{Path: "builtin/kubernetes-prometheus/pods", Scale: scale},
+	}
+	sink := new(consumertest.MetricsSink)
+	rcv, err := NewFactory().CreateMetrics(context.Background(), receivertest.NewNopSettings(typ), cfg, sink)
+	require.NoError(t, err)
+	require.NoError(t, rcv.Start(context.Background(), nil))
+	const want = steps * (1072 + scale*6440)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		require.Equal(c, want, sink.DataPointCount())
+	}, 30*time.Second, 10*time.Millisecond)
+	require.NoError(t, rcv.Shutdown(context.Background()))
+
+	type sample struct {
+		ts   int64
+		bits uint64
+	}
+	series := map[string][]sample{}
+	names := map[string]string{}
+	for _, b := range sink.AllMetrics() {
+		dp.ForEachDataPoint(&b, func(_ int, res pcommon.Resource, _ pcommon.InstrumentationScope, m pmetric.Metric, d dp.DataPoint) {
+			labels := map[string]string{"__name__": m.Name()}
+			res.Attributes().Range(func(k string, v pcommon.Value) bool { labels[k] = v.AsString(); return true })
+			d.Attributes().Range(func(k string, v pcommon.Value) bool { labels[k] = v.AsString(); return true })
+			keys := make([]string, 0, len(labels))
+			for k := range labels {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			var sb strings.Builder
+			for _, k := range keys {
+				sb.WriteString(k + "=" + labels[k] + ",")
+			}
+			n := d.(pmetric.NumberDataPoint)
+			v := n.DoubleValue()
+			if n.ValueType() == pmetric.NumberDataPointValueTypeInt {
+				v = float64(n.IntValue())
+			}
+			series[sb.String()] = append(series[sb.String()], sample{int64(d.Timestamp()) / 1e6, math.Float64bits(v)})
+			names[sb.String()] = m.Name()
+		})
+	}
+
+	lines := map[string][]string{}
+	for key, ss := range series {
+		sort.Slice(ss, func(i, j int) bool { return ss[i].ts < ss[j].ts })
+		ts, vs := make([]string, len(ss)), make([]string, len(ss))
+		for i, s := range ss {
+			ts[i], vs[i] = strconv.FormatInt(s.ts, 10), fmt.Sprintf("%016x", s.bits)
+		}
+		lines[names[key]] = append(lines[names[key]], key+"|"+strings.Join(ts, ",")+"|"+strings.Join(vs, ","))
+	}
+	type digest struct {
+		Series int    `json:"series"`
+		SHA256 string `json:"sha256"`
+	}
+	got := map[string]digest{}
+	for name, ls := range lines {
+		sort.Strings(ls)
+		sum := sha256.Sum256([]byte(strings.Join(ls, "\n")))
+		got[name] = digest{len(ls), hex.EncodeToString(sum[:])}
+	}
+	raw, err := os.ReadFile("internal/metricstmpl/builtin/kubernetes-prometheus/testdata/samples_scale2.json")
+	require.NoError(t, err)
+	var wantDigests map[string]digest
+	require.NoError(t, json.Unmarshal(raw, &wantDigests))
+	assert.Equal(t, wantDigests, got)
 }

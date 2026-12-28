@@ -1,0 +1,114 @@
+{
+ ":node_memory_MemAvailable_bytes:sum": {
+  "series": 1,
+  "sha256": "d59da2d1128bfe91cbda4a35d734740d15e3cba228896d3c6fe4b5c9af324f6f"
+ },
+ "cluster:node_cpu:ratio_rate5m": {
+  "series": 1,
+  "sha256": "99f3adb9159e93dc1fcd70804f10678d27a71cfd05b65179be8d3fa3e1864d11"
+ },
+ "container_cpu_usage_seconds_total": {
+  "series": 800,
+  "sha256": "eb0f4aa08194f7aa994b409ad8ec5ac7a20e8f596ea3b27f77c31c5ef654631d"
+ },
+ "container_fs_reads_total": {
+  "series": 800,
+  "sha256": "23266094821da8303f33f10ad848df3a3de89da4e849fa059fa8932bd287baf8"
+ },
+ "container_fs_writes_total": {
+  "series": 800,
+  "sha256": "1f24c1cb9503e0f3504bf7e6161a9c4d6238509cbece89445f7b4cf59ce40f16"
+ },
+ "container_memory_cache": {
+  "series": 800,
+  "sha256": "882ab420d3a5bb946c902f7371b75e9a34d6512db73a579fbd2f8e5fbf506cec"
+ },
+ "container_memory_rss": {
+  "series": 800,
+  "sha256": "7dca86b1ae822c4fa6f3370677f04e267a58f6e165c1e6ebb56c99190e7095a2"
+ },
+ "container_memory_swap": {
+  "series": 800,
+  "sha256": "a19e602cca97b19020c654b77da297aa4f04005db4f2672f7f757278c01b5bc6"
+ },
+ "container_memory_working_set_bytes": {
+  "series": 800,
+  "sha256": "18dc3b52d8ca473bb83878685c5941e85bd8e212a265e73825a9add81e2a228b"
+ },
+ "kube_node_status_allocatable": {
+  "series": 20,
+  "sha256": "44ea8454bc6757c402bed495343a805a0f5bec8cb0149efbd9c68d69ad6f289b"
+ },
+ "kube_node_status_capacity": {
+  "series": 20,
+  "sha256": "3f86d6a1d7fadeb33cf91df00506ab68f007df3a1da145dd8329dec129fbdbe3"
+ },
+ "kube_pod_container_resource_limits": {
+  "series": 1600,
+  "sha256": "f68493f7a124c7c3b01035b54ab6d98e3e239c7ac36b43321b4f6f8b91efc82d"
+ },
+ "kube_pod_container_resource_requests": {
+  "series": 1600,
+  "sha256": "cce75b7f03982d6b9ac43572de836eec2c339167a6fe7c075285afcf84838e88"
+ },
+ "kube_pod_info": {
+  "series": 400,
+  "sha256": "f90e75778ed6e8b398107ed76aaa70c5573995d7c9d0e24fb05ed6987620089b"
+ },
+ "kube_pod_owner": {
+  "series": 400,
+  "sha256": "fde9490bba9b5889739316ab8c81e5a14f9ab3dcea3b43ed111ea12fd199a850"
+ },
+ "kube_pod_status_phase": {
+  "series": 2000,
+  "sha256": "c333b6a88626eebe78da8be1026d4df32550584fb054259504185afb054faed4"
+ },
+ "kube_replicaset_owner": {
+  "series": 80,
+  "sha256": "e26465cd9f29fa0d82595ec6f9329d09ef9ea1a306ad7fec556d6f09bad85782"
+ },
+ "namespace_cpu:kube_pod_container_resource_limits:sum": {
+  "series": 20,
+  "sha256": "9d0a063d21cdfbac1b5eb30478138de743afee8aaa62fbc2ddffb0b2d3dcc01f"
+ },
+ "namespace_cpu:kube_pod_container_resource_requests:sum": {
+  "series": 20,
+  "sha256": "8129127767e59f8d25f3b567960c52c250b411c70533c2552bdcb5ef6191b1ca"
+ },
+ "namespace_memory:kube_pod_container_resource_limits:sum": {
+  "series": 20,
+  "sha256": "5ef08d52ea5512e4ea217ad9a3e1c35ccb70553d32745bbc655606d099df27c5"
+ },
+ "namespace_memory:kube_pod_container_resource_requests:sum": {
+  "series": 20,
+  "sha256": "aa0886c13d75dc10b6388c6d8739f9f87e00549e714aeaec0e8e4164f67b5b22"
+ },
+ "namespace_workload_pod:kube_pod_owner:relabel": {
+  "series": 400,
+  "sha256": "2a47f5798c3f15d489e535776b94b9a8f19c4e42c305a5cff24c2a07eb24f515"
+ },
+ "node_cpu_seconds_total": {
+  "series": 320,
+  "sha256": "16f5ae49f9c7f6d954e8c90173b98f150756a3213614280460838c521ce4a4e4"
+ },
+ "node_load1": {
+  "series": 10,
+  "sha256": "863ec35a38311eb81e5382243651567686d1df364b0f9b5d695b87780fd908a8"
+ },
+ "node_memory_MemAvailable_bytes": {
+  "series": 10,
+  "sha256": "43edc6f9d4c9933f72eecb2c164e941ed40ce9e1a36fce588279f5acdb7583da"
+ },
+ "node_memory_MemTotal_bytes": {
+  "series": 10,
+  "sha256": "ae6cc8ec8ceacb345dd929cd953b2985d542636f50a54ccd56b2620b493e00d7"
+ },
+ "node_namespace_pod_container:container_cpu_usage_seconds_total:sum_rate5m": {
+  "series": 800,
+  "sha256": "ef87c153b3d18a3eed65de78b8af127af532f2c9f9957f7d02304d74e33e1948"
+ },
+ "rest_client_request_duration_seconds_bucket": {
+  "series": 600,
+  "sha256": "16e6dee3d83b74963f45131c3c5d648975bedd20ccdd8099abe4d44e4614bdf7"
+ }
+}

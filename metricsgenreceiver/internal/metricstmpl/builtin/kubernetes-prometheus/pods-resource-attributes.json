@@ -1,0 +1,41 @@
+{{- /*
+Per-shard values of the instance variables of pods.yaml (the metricsgen.var.* attributes): the names
+of the pods, replicasets and deployments, and the values of the series of every container and pod,
+computed with the naming and the value laws of the reference timeseries generator.
+This one is JSON, not YAML: it renders thousands of attributes per instance and the YAML parser dominated
+the startup allocations. Shard K holds pods [K*pods_per_ns, (K+1)*pods_per_ns)
+of every namespace, and deployments [K*D, (K+1)*D) of every namespace, where the cluster has
+pods_per_ns*scale/5 deployments per namespace; scale is the scale of the scenario, or pod_scale when
+the collector only generates part of the cluster (instance_offset).
+*/ -}}
+{{- $vars := .Vars -}}
+{{- $k := .InstanceID -}}
+{{- $seed := or $vars.seed 1729 -}}
+{{- $NS := or $vars.namespaces 20 -}}
+{{- $P := or $vars.pods_per_ns 10 -}}
+{{- $scale := or $vars.pod_scale .Scale -}}
+{{- $cpc := or $vars.containers_per_pod 2 -}}
+{{- $D := maxInt 1 (div $P 5) -}}
+{{- $deployments := maxInt 1 (div (mul $P $scale) 5) -}}
+{"resourceMetrics":[{"resource":{"attributes":[
+{"key":"cluster","value":{"stringValue":"{{or $vars.cluster "bench"}}"}}
+{{- range $ns := loop 0 (sub $NS 1) }}
+{{- $nsName := printf "ns-%d" $ns }}
+{{- range $j := loop 0 (sub $P 1) }}{{ $p := add (mul $k $P) $j }}{{ $d := mod $p $deployments }}{{ $pod := k8sPodName $seed $ns $deployments $p }}{{ $pending := k8sPending $seed $pod }}
+,{"key":"metricsgen.var.pod.{{$ns}}.{{$j}}","value":{"stringValue":"{{$pod}}"}}
+,{"key":"metricsgen.var.pend.{{$ns}}.{{$j}}","value":{"stringValue":"{{$pending}}"}}
+,{"key":"metricsgen.var.run.{{$ns}}.{{$j}}","value":{"stringValue":"{{sub 1 $pending}}"}}
+{{- range $c := loop 0 (sub $cpc 1) }}{{ $v := k8sContainer $seed $nsName $pod (printf "container-%d" $c) }}
+{{- range $name := list "cpu" "ws" "rss" "cache" "creq" "clim" "mreq" "mlim" "fsr" "fsw" }}
+,{"key":"metricsgen.var.{{$name}}.{{$ns}}.{{$j}}.{{$c}}","value":{"stringValue":"{{index $v $name}}"}}
+{{- end }}
+{{- end }}
+,{"key":"metricsgen.var.rs.{{$ns}}.{{$j}}","value":{"stringValue":"{{k8sReplicaSet $seed $ns $d}}"}}
+,{"key":"metricsgen.var.dep.{{$ns}}.{{$j}}","value":{"stringValue":"{{k8sDeployment $ns $d}}"}}
+{{- end }}
+{{- range $i := loop 0 (sub $D 1) }}{{ $d := add (mul $k $D) $i }}
+,{"key":"metricsgen.var.rsd.{{$ns}}.{{$i}}","value":{"stringValue":"{{k8sReplicaSet $seed $ns $d}}"}}
+,{"key":"metricsgen.var.depd.{{$ns}}.{{$i}}","value":{"stringValue":"{{k8sDeployment $ns $d}}"}}
+{{- end }}
+{{- end }}
+]}}]}

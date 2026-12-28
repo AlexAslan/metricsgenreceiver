@@ -1,0 +1,205 @@
+{{- /*
+One pod shard of a Kubernetes cluster scraped by Prometheus: the cAdvisor container metrics, the
+kube-state-metrics pod, replicaset and owner metrics and the per-pod recording rules of a fixed group
+of pods (20 namespaces x 10 pods by default, 6,440 series). Scale it with `scale: N`: every instance
+is another shard of the same cluster.
+
+Use it together with builtin/kubernetes-prometheus/base, which holds the cluster-wide series (1,072).
+The pair has exactly 1,072 + 6,440 * N series, the same counts as the reference size profiles
+(N = 1, 32, 64, 128 and 256 are its S, M, L, XL and XXL), and the same pod, replicaset and deployment names.
+
+The names of the shard are not in this template. Every "${...}" attribute value is an instance
+variable that the receiver fills in per instance from the metricsgen.var.* attributes rendered by
+pods-resource-attributes.json, which is where the names of the reference dataset are computed:
+  ${pod.NS.J}    pod J of namespace NS of the shard
+  ${rs.NS.J}     the replicaset of that pod
+  ${dep.NS.J}    the deployment of that pod
+  ${rsd.NS.I}    replicaset I of namespace NS of the shard
+  ${depd.NS.I}   deployment I of namespace NS of the shard
+
+Template variables (identical in both scenarios, and in the resource attributes):
+  nodes                number of nodes the pods are spread over (10)
+  namespaces           number of namespaces (20)
+  pods_per_ns          pods per namespace in a shard (10); must be a multiple of nodes
+  containers_per_pod   containers per pod (2)
+  pod_scale            only with instance_offset: the scale of the whole cluster, if this collector generates a part of it
+  seed                 seed of the names (1729)
+
+Values are seeded deterministically from hashes so that every render is identical.
+*/ -}}
+{{- define "podName" -}}
+${pod.{{div .G .P}}.{{mod .G .P}}}
+{{- end -}}
+{{- define "val" -}}
+{ key: metricsgen.value, value: { stringValue: "{{printf "${%s.%d.%d.%d}" .N (div .G .P) (mod .G .P) .C}}" } }
+{{- end -}}
+{{- define "valpod" -}}
+{ key: metricsgen.value, value: { stringValue: "{{printf "${%s.%d.%d}" .N (div .G .P) (mod .G .P)}}" } }
+{{- end -}}
+{{- define "npc" -}}
+{ key: namespace, value: { stringValue: "ns-{{div .G .P}}" } }, { key: pod, value: { stringValue: "{{template "podName" .}}" } }, { key: container, value: { stringValue: "container-{{.C}}" } }
+{{- end -}}
+{{- define "np" -}}
+{ key: namespace, value: { stringValue: "ns-{{div .G .P}}" } }, { key: pod, value: { stringValue: "{{template "podName" .}}" } }
+{{- end -}}
+{{- $S := 1729 -}}
+{{- $N := or .nodes 10 -}}
+{{- $NS := or .namespaces 20 -}}
+{{- $P := or .pods_per_ns 10 -}}
+{{- $cpc := or .containers_per_pod 2 -}}
+{{- $D := maxInt 1 (div $P 5) -}}
+{{- $total := mul $NS $P -}}
+{{- $phases := list "Pending" "Running" "Succeeded" "Failed" "Unknown" -}}
+resourceMetrics:
+{{- range $n := loop 0 (sub $N 1) }}
+{{- $cnt := div (add (sub $total $n) (sub $N 1)) $N }}
+  - resource:
+      attributes:
+        - { key: cluster, value: { stringValue: "bench" } }
+        - { key: job, value: { stringValue: "cadvisor" } }
+        - { key: instance, value: { stringValue: "node-{{$n}}:10250" } }
+    scopeMetrics:
+      - metrics:
+          - name: container_cpu_usage_seconds_total
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: linear } } ]
+            sum:
+              aggregationTemporality: 2
+              isMonotonic: true
+              dataPoints: [
+{{- range $j := loop 0 (sub $cnt 1) }}{{ $g := add $n (mul $j $N) }}{{ range $c := loop 0 (sub $cpc 1) }}{{ $d := dict "G" $g "P" $P "D" $D "C" $c }}
+                { attributes: [ {{template "npc" $d}}, { key: image, value: { stringValue: "registry.k8s.io/app-{{$c}}:v1.0" } }, {{template "val" (dict "G" $g "P" $P "C" $c "N" "cpu")}} ], startTimeUnixNano: "1000000", timeUnixNano: "1000000", asDouble: 1 },
+{{- end }}{{ end }}
+              ]
+          - name: container_memory_working_set_bytes
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $j := loop 0 (sub $cnt 1) }}{{ $g := add $n (mul $j $N) }}{{ range $c := loop 0 (sub $cpc 1) }}{{ $d := dict "G" $g "P" $P "D" $D "C" $c }}
+                { attributes: [ {{template "npc" $d}}, { key: image, value: { stringValue: "registry.k8s.io/app-{{$c}}:v1.0" } }, {{template "val" (dict "G" $g "P" $P "C" $c "N" "ws")}} ], timeUnixNano: "1000000", asDouble: 1 },
+{{- end }}{{ end }}
+              ]
+          - name: container_memory_rss
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $j := loop 0 (sub $cnt 1) }}{{ $g := add $n (mul $j $N) }}{{ range $c := loop 0 (sub $cpc 1) }}{{ $d := dict "G" $g "P" $P "D" $D "C" $c }}
+                { attributes: [ {{template "npc" $d}}, { key: image, value: { stringValue: "registry.k8s.io/app-{{$c}}:v1.0" } }, {{template "val" (dict "G" $g "P" $P "C" $c "N" "rss")}} ], timeUnixNano: "1000000", asDouble: 1 },
+{{- end }}{{ end }}
+              ]
+          - name: container_memory_cache
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $j := loop 0 (sub $cnt 1) }}{{ $g := add $n (mul $j $N) }}{{ range $c := loop 0 (sub $cpc 1) }}{{ $d := dict "G" $g "P" $P "D" $D "C" $c }}
+                { attributes: [ {{template "npc" $d}}, { key: image, value: { stringValue: "registry.k8s.io/app-{{$c}}:v1.0" } }, {{template "val" (dict "G" $g "P" $P "C" $c "N" "cache")}} ], timeUnixNano: "1000000", asDouble: 1 },
+{{- end }}{{ end }}
+              ]
+          - name: container_memory_swap
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $j := loop 0 (sub $cnt 1) }}{{ $g := add $n (mul $j $N) }}{{ range $c := loop 0 (sub $cpc 1) }}{{ $d := dict "G" $g "P" $P "D" $D "C" $c }}
+                { attributes: [ {{template "npc" $d}}, { key: image, value: { stringValue: "registry.k8s.io/app-{{$c}}:v1.0" } } ], timeUnixNano: "1000000", asInt: "0" },
+{{- end }}{{ end }}
+              ]
+          - name: container_fs_reads_total
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: linear } } ]
+            sum:
+              aggregationTemporality: 2
+              isMonotonic: true
+              dataPoints: [
+{{- range $j := loop 0 (sub $cnt 1) }}{{ $g := add $n (mul $j $N) }}{{ range $c := loop 0 (sub $cpc 1) }}{{ $d := dict "G" $g "P" $P "D" $D "C" $c }}
+                { attributes: [ {{template "npc" $d}}, { key: image, value: { stringValue: "registry.k8s.io/app-{{$c}}:v1.0" } }, { key: device, value: { stringValue: "sda" } }, {{template "val" (dict "G" $g "P" $P "C" $c "N" "fsr")}} ], startTimeUnixNano: "1000000", timeUnixNano: "1000000", asDouble: 1 },
+{{- end }}{{ end }}
+              ]
+          - name: container_fs_writes_total
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: linear } } ]
+            sum:
+              aggregationTemporality: 2
+              isMonotonic: true
+              dataPoints: [
+{{- range $j := loop 0 (sub $cnt 1) }}{{ $g := add $n (mul $j $N) }}{{ range $c := loop 0 (sub $cpc 1) }}{{ $d := dict "G" $g "P" $P "D" $D "C" $c }}
+                { attributes: [ {{template "npc" $d}}, { key: image, value: { stringValue: "registry.k8s.io/app-{{$c}}:v1.0" } }, { key: device, value: { stringValue: "sda" } }, {{template "val" (dict "G" $g "P" $P "C" $c "N" "fsw")}} ], startTimeUnixNano: "1000000", timeUnixNano: "1000000", asDouble: 1 },
+{{- end }}{{ end }}
+              ]
+{{- end }}
+  - resource:
+      attributes:
+        - { key: cluster, value: { stringValue: "bench" } }
+        - { key: job, value: { stringValue: "kube-state-metrics" } }
+    scopeMetrics:
+      - metrics:
+          - name: kube_pod_info
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $g := loop 0 (sub $total 1) }}{{ $d := dict "G" $g "P" $P "D" $D }}
+                { attributes: [ {{template "np" $d}}, { key: node, value: { stringValue: "node-{{mod $g $N}}" } }, { key: created_by_kind, value: { stringValue: "ReplicaSet" } }, { key: created_by_name, value: { stringValue: "${rs.{{div $g $P}}.{{mod $g $P}}}" } }, { key: host_network, value: { stringValue: "false" } } ], timeUnixNano: "1000000", asInt: "1" },
+{{- end }}
+              ]
+          - name: kube_pod_status_phase
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $g := loop 0 (sub $total 1) }}{{ $d := dict "G" $g "P" $P "D" $D }}
+{{- $pending := eq (mod (hash $S $g "phase") 20) 0 }}
+{{- range $phase := $phases }}
+                { attributes: [ {{template "np" $d}}, { key: phase, value: { stringValue: "{{$phase}}" } }{{if eq $phase "Pending"}}, {{template "valpod" (dict "G" $g "P" $P "N" "pend")}}{{else if eq $phase "Running"}}, {{template "valpod" (dict "G" $g "P" $P "N" "run")}}{{end}} ], timeUnixNano: "1000000", asInt: "0" },
+{{- end }}
+{{- end }}
+              ]
+          - name: kube_pod_owner
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $g := loop 0 (sub $total 1) }}{{ $d := dict "G" $g "P" $P "D" $D }}
+                { attributes: [ {{template "np" $d}}, { key: owner_kind, value: { stringValue: "ReplicaSet" } }, { key: owner_name, value: { stringValue: "${rs.{{div $g $P}}.{{mod $g $P}}}" } }, { key: owner_is_controller, value: { stringValue: "true" } } ], timeUnixNano: "1000000", asInt: "1" },
+{{- end }}
+              ]
+          - name: kube_pod_container_resource_requests
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $g := loop 0 (sub $total 1) }}{{ range $c := loop 0 (sub $cpc 1) }}{{ $d := dict "G" $g "P" $P "D" $D "C" $c }}
+                { attributes: [ {{template "npc" $d}}, { key: node, value: { stringValue: "node-{{mod $g $N}}" } }, { key: resource, value: { stringValue: "cpu" } }, { key: unit, value: { stringValue: "core" } }, {{template "val" (dict "G" $g "P" $P "C" $c "N" "creq")}} ], timeUnixNano: "1000000", asDouble: 1 },
+                { attributes: [ {{template "npc" $d}}, { key: node, value: { stringValue: "node-{{mod $g $N}}" } }, { key: resource, value: { stringValue: "memory" } }, { key: unit, value: { stringValue: "byte" } }, {{template "val" (dict "G" $g "P" $P "C" $c "N" "mreq")}} ], timeUnixNano: "1000000", asDouble: 1 },
+{{- end }}{{ end }}
+              ]
+          - name: kube_pod_container_resource_limits
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $g := loop 0 (sub $total 1) }}{{ range $c := loop 0 (sub $cpc 1) }}{{ $d := dict "G" $g "P" $P "D" $D "C" $c }}
+                { attributes: [ {{template "npc" $d}}, { key: node, value: { stringValue: "node-{{mod $g $N}}" } }, { key: resource, value: { stringValue: "cpu" } }, { key: unit, value: { stringValue: "core" } }, {{template "val" (dict "G" $g "P" $P "C" $c "N" "clim")}} ], timeUnixNano: "1000000", asDouble: 1 },
+                { attributes: [ {{template "npc" $d}}, { key: node, value: { stringValue: "node-{{mod $g $N}}" } }, { key: resource, value: { stringValue: "memory" } }, { key: unit, value: { stringValue: "byte" } }, {{template "val" (dict "G" $g "P" $P "C" $c "N" "mlim")}} ], timeUnixNano: "1000000", asDouble: 1 },
+{{- end }}{{ end }}
+              ]
+          - name: kube_replicaset_owner
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $ns := loop 0 (sub $NS 1) }}{{ range $dep := loop 0 (sub $D 1) }}
+                { attributes: [ { key: namespace, value: { stringValue: "ns-{{$ns}}" } }, { key: replicaset, value: { stringValue: "${rsd.{{$ns}}.{{$dep}}}" } }, { key: owner_kind, value: { stringValue: "Deployment" } }, { key: owner_name, value: { stringValue: "${depd.{{$ns}}.{{$dep}}}" } }, { key: owner_is_controller, value: { stringValue: "true" } } ], timeUnixNano: "1000000", asInt: "1" },
+{{- end }}{{ end }}
+              ]
+  - resource:
+      attributes:
+        - { key: cluster, value: { stringValue: "bench" } }
+    scopeMetrics:
+      - metrics:
+          - name: node_namespace_pod_container:container_cpu_usage_seconds_total:sum_rate5m
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $g := loop 0 (sub $total 1) }}{{ range $c := loop 0 (sub $cpc 1) }}{{ $d := dict "G" $g "P" $P "D" $D "C" $c }}
+                { attributes: [ {{template "npc" $d}}, { key: node, value: { stringValue: "node-{{mod $g $N}}" } }, {{template "val" (dict "G" $g "P" $P "C" $c "N" "cpu")}} ], timeUnixNano: "1000000", asDouble: 1 },
+{{- end }}{{ end }}
+              ]
+          - name: namespace_workload_pod:kube_pod_owner:relabel
+            metadata: [ { key: metricsgen.hint.class, value: { stringValue: constant } } ]
+            gauge:
+              dataPoints: [
+{{- range $g := loop 0 (sub $total 1) }}{{ $d := dict "G" $g "P" $P "D" $D }}
+                { attributes: [ { key: namespace, value: { stringValue: "ns-{{div $g $P}}" } }, { key: workload, value: { stringValue: "${dep.{{div $g $P}}.{{mod $g $P}}}" } }, { key: workload_type, value: { stringValue: "deployment" } }, { key: pod, value: { stringValue: "{{template "podName" $d}}" } } ], timeUnixNano: "1000000", asInt: "1" },
+{{- end }}
+              ]

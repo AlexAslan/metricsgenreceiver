@@ -74,6 +74,8 @@ func builtInScenarioTestCases() []builtInScenarioTestCase {
 		},
 		{name: "nginx", path: "builtin/nginx"},
 		{name: "node_exporter", path: "builtin/node_exporter"},
+		{name: "kubernetes-prometheus-base", path: "builtin/kubernetes-prometheus/base"},
+		{name: "kubernetes-prometheus-pods", path: "builtin/kubernetes-prometheus/pods"},
 	}
 }
 

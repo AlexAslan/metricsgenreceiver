@@ -53,7 +53,7 @@ You can start the Otel Collector with the predefined config:
 
 For local development, you can use the `otelcol.dev.yaml` config file which is ignored by default.
 
-There is also a dedicated `node_exporter` example config in `otelcol-node_exporter.yaml`.
+There is also a dedicated `node_exporter` example config in `otelcol-node_exporter.yaml`, and a `kubernetes-prometheus` one in `otelcol-kubernetes-prometheus.yaml`.
 
 
 ### Receiver Settings
@@ -137,6 +137,10 @@ receivers:
         * `transactions`: the number of transactions to simulate per service instance. This affects the number of simulated metrics.
       * `builtin/nginx`: built-in scenario for nginx connection metrics simulating the `nginxreceiver`.
       * `builtin/node_exporter`: simulates a typical small Linux VM scraped by Prometheus `node_exporter` while keeping Prometheus metric names and target identity keys like `job` and `instance`.
+      * `builtin/kubernetes-prometheus/base` and `builtin/kubernetes-prometheus/pods`: simulate a Kubernetes cluster scraped by Prometheus (cAdvisor, kube-state-metrics, node-exporter, kubelet and a few kubernetes-mixin recording rules). They are meant to be used together as two scenarios of the same receiver and have the same series counts as the [ClickBench timeseries](https://github.com/ClickHouse/ClickBench/tree/main/timeseries) dataset.
+        * `kubernetes-prometheus/base` holds the cluster-wide series (1,072): kubelet, node-exporter, the kube-state-metrics node series and the cluster and namespace recording rules. Use `scale: 1`.
+        * `kubernetes-prometheus/pods` holds one shard of pods (6,440 series: 200 pods in 20 namespaces). Every instance is another shard of the same cluster, so the cluster size is simply `scale`: base plus `scale: N` gives 1,072 + 6,440 × N series. `N` = 1 / 32 / 64 / 128 / 256 are the S / M / L / XL / XXL size profiles (7,512 / 207,152 / 413,232 / 825,392 / 1,649,712 series). The pod, replicaset, deployment and node labels are the ones of the reference dataset (the sample values are not). The template is rendered once whatever the scale, so startup time and memory do not grow with it. Use `interval: 15s` up to `N` = 64 and `10s` for 128 and 256 to match the reference sample rate.
+        * Both use the `template_vars` option, and the shape variables must be identical in the two scenarios: `nodes` (10), `namespaces` (20), `pods_per_ns` (10, a multiple of `nodes`), `containers_per_pod` (2). The base scenario also takes `cpus_per_node` (4) and `pod_scale` (the `scale` of the pods scenario, only used to size the namespace rollup values). The pods scenario takes the size of the cluster from its `scale`; set `pod_scale` there only when `instance_offset` makes the collector generate a part of the cluster. Both take `cluster` (`bench`) for the `cluster` resource attribute and `seed` (1729) selects the names. Changing the shape changes the series counts above. See [the scenario README](metricsgenreceiver/internal/metricstmpl/builtin/kubernetes-prometheus/README.md).
     * Custom scenarios:
       Expects a `<path>.json` or `<path>.yaml` and a `<path>-resource-attributes.json` or `<path>-resource-attributes.yaml` file.
       The `<path>.json`/`<path>.yaml` file contains a single batch of resource metrics in JSON or YAML format, as produced by the `fileexporter`.

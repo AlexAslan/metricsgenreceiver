@@ -1,0 +1,4 @@
+resourceMetrics:
+  - resource:
+      attributes:
+        - { key: cluster, value: { stringValue: "{{or .Vars.cluster "bench"}}" } }
